@@ -5,4 +5,5 @@ dependencies:
     version: "^3.0.0"
   wendy_core:
     git: "https://github.com/wendylabsinc/wendy-lite.git"
+    version: "ae734429e1e799a7e10fb2631de4cba45c193f27"
     path: "components/wendy_core"
