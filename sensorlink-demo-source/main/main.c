@@ -10,7 +10,7 @@
 #include "wendy_com.h"
 
 #include "audio_loop.h"
-#include "cam_loop.h"
+#include "video_loop.h"
 
 #define CAMERA_CHANNEL_ID 0
 #define AUDIO_CHANNEL_ID 1
@@ -76,7 +76,7 @@ static enum wcom_sensor_link_result sensor_link_subscribe(int client_id, const u
     }
     for (size_t i = 0; i < count; i++) {
         if (channel_ids[i] == CAMERA_CHANNEL_ID) {
-            cam_loop_start(client_id, channel_ids[i]);
+            video_loop_start(client_id, channel_ids[i]);
         } else {
             audio_loop_start(client_id, channel_ids[i]);
         }
@@ -91,7 +91,7 @@ static enum wcom_sensor_link_result sensor_link_unsubscribe(int client_id, const
     }
     for (size_t i = 0; i < count; i++) {
         if (channel_ids[i] == CAMERA_CHANNEL_ID) {
-            cam_loop_stop(client_id, channel_ids[i]);
+            video_loop_stop(client_id, channel_ids[i]);
         } else {
             audio_loop_stop(client_id, channel_ids[i]);
         }
@@ -101,7 +101,7 @@ static enum wcom_sensor_link_result sensor_link_unsubscribe(int client_id, const
 
 static void sensor_link_disconnected(int client_id)
 {
-    cam_loop_stop(client_id, CAMERA_CHANNEL_ID);
+    video_loop_stop(client_id, CAMERA_CHANNEL_ID);
     audio_loop_stop(client_id, AUDIO_CHANNEL_ID);
 }
 
@@ -133,7 +133,7 @@ void app_main(void)
 {
     // The loops must be up before wendy_core_init(): from then on a client
     // can subscribe, and subscribing starts them.
-    ESP_ERROR_CHECK(cam_loop_init());
+    ESP_ERROR_CHECK(video_loop_init());
     ESP_ERROR_CHECK(audio_loop_init());
 
     wendy_core_register_sensor_link_source(&sensor_link_delegate);

@@ -1,4 +1,4 @@
-idf_component_register(SRCS "main.c" "frames.c" "cam_capture.c" "cam_loop.c" "audio_loop.c"
+idf_component_register(SRCS "main.c" "frames.c" "video_capture.c" "video_loop.c" "audio_loop.c"
                     INCLUDE_DIRS "."
                     EMBED_FILES "frames/frame_0.jpg"
                                 "frames/frame_1.jpg"

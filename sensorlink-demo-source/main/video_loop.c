@@ -1,4 +1,4 @@
-#include "cam_loop.h"
+#include "video_loop.h"
 
 #include <inttypes.h>
 
@@ -9,10 +9,10 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 
-#include "cam_capture.h"
+#include "video_capture.h"
 #include "wendy_core.h"
 
-static const char *TAG = "cam_loop";
+static const char *TAG = "video_loop";
 
 #define FRAME_DONE_BIT (1 << 0)
 #define STOP_BIT (1 << 1)
@@ -43,7 +43,7 @@ static void stream_end_cb(int client_id, uint32_t channel_id, enum wendy_core_se
     xEventGroupSetBits(s_events, STREAM_ENDED_BIT);
 }
 
-static void cam_loop_task(void *arg)
+static void video_loop_task(void *arg)
 {
     for (;;) {
         xEventGroupWaitBits(s_events, START_BIT, pdTRUE, pdFALSE, portMAX_DELAY);
@@ -61,7 +61,7 @@ static void cam_loop_task(void *arg)
         taskEXIT_CRITICAL(&s_lock);
 
         if (!valid) {
-            // Latched start was cancelled by a race with cam_loop_stop()
+            // Latched start was cancelled by a race with video_loop_stop()
             // before we got here.
             continue;
         }
@@ -88,9 +88,9 @@ static void cam_loop_task(void *arg)
             const uint8_t *jpeg;
             size_t jpeg_len;
             int width, height;
-            esp_err_t err = cam_capture_retrieve_jpeg_frame(&jpeg, &jpeg_len, &width, &height);
+            esp_err_t err = video_capture_retrieve_jpeg_frame(&jpeg, &jpeg_len, &width, &height);
             if (err != ESP_OK) {
-                ESP_LOGW(TAG, "cam_capture_retrieve_jpeg_frame failed: %s", esp_err_to_name(err));
+                ESP_LOGW(TAG, "video_capture_retrieve_jpeg_frame failed: %s", esp_err_to_name(err));
                 vTaskDelay(pdMS_TO_TICKS(20));
                 continue;
             }
@@ -102,15 +102,15 @@ static void cam_loop_task(void *arg)
                 EventBits_t bits = xEventGroupWaitBits(s_events, FRAME_DONE_BIT | STOP_BIT, pdFALSE, pdFALSE,
                                                         portMAX_DELAY);
                 if (bits & STOP_BIT) {
-                    cam_capture_release_frame(jpeg);
+                    video_capture_release_frame(jpeg);
                     break;
                 }
 
-                cam_capture_release_frame(pending_jpeg);
+                video_capture_release_frame(pending_jpeg);
             } else if (xEventGroupGetBits(s_events) & STOP_BIT) {
                 // Nothing in flight to wait for, but a stop may have arrived
                 // while we were capturing.
-                cam_capture_release_frame(jpeg);
+                video_capture_release_frame(jpeg);
                 break;
             }
 
@@ -123,7 +123,7 @@ static void cam_loop_task(void *arg)
             // The last frame sent may still be in flight; wait for its done
             // callback before handing the buffer back.
             xEventGroupWaitBits(s_events, FRAME_DONE_BIT, pdTRUE, pdFALSE, portMAX_DELAY);
-            cam_capture_release_frame(pending_jpeg);
+            video_capture_release_frame(pending_jpeg);
         }
 
         // Wait for the end to take effect: a begin sent before then could
@@ -139,9 +139,9 @@ static void cam_loop_task(void *arg)
     }
 }
 
-esp_err_t cam_loop_init(void)
+esp_err_t video_loop_init(void)
 {
-    esp_err_t err = cam_capture_init();
+    esp_err_t err = video_capture_init();
     if (err != ESP_OK) {
         return err;
     }
@@ -151,7 +151,7 @@ esp_err_t cam_loop_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    if (xTaskCreate(cam_loop_task, "cam_loop", 4096, NULL, 5, &s_task) != pdPASS) {
+    if (xTaskCreate(video_loop_task, "video_loop", 4096, NULL, 5, &s_task) != pdPASS) {
         vEventGroupDelete(s_events);
         s_events = NULL;
         return ESP_ERR_NO_MEM;
@@ -160,7 +160,7 @@ esp_err_t cam_loop_init(void)
     return ESP_OK;
 }
 
-void cam_loop_start(int client_id, uint32_t channel_id)
+void video_loop_start(int client_id, uint32_t channel_id)
 {
     taskENTER_CRITICAL(&s_lock);
     s_pending_valid = true;
@@ -171,7 +171,7 @@ void cam_loop_start(int client_id, uint32_t channel_id)
     xEventGroupSetBits(s_events, START_BIT);
 }
 
-void cam_loop_stop(int client_id, uint32_t channel_id)
+void video_loop_stop(int client_id, uint32_t channel_id)
 {
     bool stop_active = false;
 

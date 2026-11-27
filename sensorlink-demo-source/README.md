@@ -55,7 +55,7 @@ that leaves the tone short, and it drops audio (see [Test tone](#test-tone)).
 Subscribing to any other channel fails, and a request that names one starts
 nothing.
 
-Each channel has its own loop, in its own task: `cam_loop` for channel 0,
+Each channel has its own loop, in its own task: `video_loop` for channel 0,
 `audio_loop` for channel 1. On subscribe, the loop opens the stream with
 `wendy_core_sensor_stream_begin()`. If the stream is refused, it logs a warning
 and waits for the next subscription. Otherwise it pushes buffers through
@@ -64,20 +64,21 @@ dropped client stops the loop. It then closes the stream with
 `wendy_core_sensor_stream_end()` and waits for the close to complete, so a quick
 resubscribe always starts a new stream.
 
-`cam_loop` pushes frames as fast as the link takes them, cycling through the
+`video_loop` pushes frames as fast as the link takes them, cycling through the
 four embedded images.
 
-`cam_capture` stands in for a camera driver: it exposes the interface a real one
-would, but serves the embedded frames instead of an image sensor, handing out
-the next one on every capture. Nothing above it knows the difference -- `cam_loop`
-streams whatever it is given, and would drive a real sensor unchanged.
+`video_capture` stands in for a camera driver: it exposes the interface a real
+one would, but serves the embedded frames instead of an image sensor, handing
+out the next one on every capture. Nothing above it knows the difference --
+`video_loop` streams whatever it is given, and would drive a real sensor
+unchanged.
 
-Frames are never copied. `cam_capture_retrieve_jpeg_frame()` hands out a pointer
-to where the frame already lives, and every successful call must be paired with
-exactly one `cam_capture_release_frame()`. Here that release does nothing -- the
-frames are in flash and there is nothing to give back -- but honouring the
-pairing is what keeps the same caller correct against a real camera, whose
-frames must go back to the driver.
+Frames are never copied. `video_capture_retrieve_jpeg_frame()` hands out a
+pointer to where the frame already lives, and every successful call must be
+paired with exactly one `video_capture_release_frame()`. Here that release does
+nothing -- the frames are in flash and there is nothing to give back -- but
+honouring the pairing is what keeps the same caller correct against a real
+camera, whose frames must go back to the driver.
 
 ## Test tone
 
