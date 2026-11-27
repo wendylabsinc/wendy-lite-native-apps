@@ -10,10 +10,14 @@
 #include "wendy_com.h"
 
 #include "audio_loop.h"
+#include "composed_sensor_loop.h"
+#include "simple_sensor_loop.h"
 #include "video_loop.h"
 
 #define CAMERA_CHANNEL_ID 0
 #define AUDIO_CHANNEL_ID 1
+#define SIMPLE_SENSOR_CHANNEL_ID 2
+#define COMPOSED_SENSOR_CHANNEL_ID 3
 
 static const char *TAG = "main";
 
@@ -55,17 +59,101 @@ static enum wcom_sensor_link_result sensor_link_get_manifest(struct wcom_sensor_
         };
     }
 
+    // The synthetic temperature of simple_sensor_loop, in the standard Wendy
+    // temperature schema.
+    if (*sensor_count < max_sensors) {
+        sensors[(*sensor_count)++] = (struct wcom_sensor_descriptor){
+            .channel_id = SIMPLE_SENSOR_CHANNEL_ID,
+            .input_id = 2,
+            .name = "temperature",
+            .format_kind = WCOM_SENSOR_FORMAT_SENSOR,
+            .format.sensor = {
+                .schema = SIMPLE_SENSOR_SCHEMA,
+                .rate_hz = SIMPLE_SENSOR_RATE_HZ,
+                .sample_bytes = SIMPLE_SENSOR_SAMPLE_BYTES,
+            },
+        };
+    }
+
+    // The composed sensor, whose data is still to be defined.
+    if (*sensor_count < max_sensors) {
+        sensors[(*sensor_count)++] = (struct wcom_sensor_descriptor){
+            .channel_id = COMPOSED_SENSOR_CHANNEL_ID,
+            .input_id = 3,
+            .name = "composed",
+            .format_kind = WCOM_SENSOR_FORMAT_SENSOR,
+            .format.sensor = {
+                .schema = COMPOSED_SENSOR_SCHEMA,
+                // rate_hz is a whole number, so 0.5 Hz cannot be told: 0
+                // stands for "no integer rate". The real period is
+                // COMPOSED_SENSOR_PERIOD_MS.
+                .rate_hz = 0,
+                .sample_bytes = COMPOSED_SENSOR_SAMPLE_BYTES,
+            },
+        };
+    }
+
     return WCOM_SENSOR_LINK_OK;
+}
+
+static bool channel_known(uint32_t channel_id)
+{
+    switch (channel_id) {
+    case CAMERA_CHANNEL_ID:
+    case AUDIO_CHANNEL_ID:
+    case SIMPLE_SENSOR_CHANNEL_ID:
+    case COMPOSED_SENSOR_CHANNEL_ID:
+        return true;
+    default:
+        return false;
+    }
 }
 
 static bool all_channels_known(const uint32_t *channel_ids, size_t count)
 {
     for (size_t i = 0; i < count; i++) {
-        if (channel_ids[i] != CAMERA_CHANNEL_ID && channel_ids[i] != AUDIO_CHANNEL_ID) {
+        if (!channel_known(channel_ids[i])) {
             return false;
         }
     }
     return true;
+}
+
+// Each channel has its own loop, in its own task.
+static void start_channel(int client_id, uint32_t channel_id)
+{
+    switch (channel_id) {
+    case CAMERA_CHANNEL_ID:
+        video_loop_start(client_id, channel_id);
+        break;
+    case AUDIO_CHANNEL_ID:
+        audio_loop_start(client_id, channel_id);
+        break;
+    case SIMPLE_SENSOR_CHANNEL_ID:
+        simple_sensor_loop_start(client_id, channel_id);
+        break;
+    case COMPOSED_SENSOR_CHANNEL_ID:
+        composed_sensor_loop_start(client_id, channel_id);
+        break;
+    }
+}
+
+static void stop_channel(int client_id, uint32_t channel_id)
+{
+    switch (channel_id) {
+    case CAMERA_CHANNEL_ID:
+        video_loop_stop(client_id, channel_id);
+        break;
+    case AUDIO_CHANNEL_ID:
+        audio_loop_stop(client_id, channel_id);
+        break;
+    case SIMPLE_SENSOR_CHANNEL_ID:
+        simple_sensor_loop_stop(client_id, channel_id);
+        break;
+    case COMPOSED_SENSOR_CHANNEL_ID:
+        composed_sensor_loop_stop(client_id, channel_id);
+        break;
+    }
 }
 
 static enum wcom_sensor_link_result sensor_link_subscribe(int client_id, const uint32_t *channel_ids, size_t count)
@@ -75,11 +163,7 @@ static enum wcom_sensor_link_result sensor_link_subscribe(int client_id, const u
         return WCOM_SENSOR_LINK_FAIL;
     }
     for (size_t i = 0; i < count; i++) {
-        if (channel_ids[i] == CAMERA_CHANNEL_ID) {
-            video_loop_start(client_id, channel_ids[i]);
-        } else {
-            audio_loop_start(client_id, channel_ids[i]);
-        }
+        start_channel(client_id, channel_ids[i]);
     }
     return WCOM_SENSOR_LINK_OK;
 }
@@ -90,19 +174,17 @@ static enum wcom_sensor_link_result sensor_link_unsubscribe(int client_id, const
         return WCOM_SENSOR_LINK_FAIL;
     }
     for (size_t i = 0; i < count; i++) {
-        if (channel_ids[i] == CAMERA_CHANNEL_ID) {
-            video_loop_stop(client_id, channel_ids[i]);
-        } else {
-            audio_loop_stop(client_id, channel_ids[i]);
-        }
+        stop_channel(client_id, channel_ids[i]);
     }
     return WCOM_SENSOR_LINK_OK;
 }
 
 static void sensor_link_disconnected(int client_id)
 {
-    video_loop_stop(client_id, CAMERA_CHANNEL_ID);
-    audio_loop_stop(client_id, AUDIO_CHANNEL_ID);
+    stop_channel(client_id, CAMERA_CHANNEL_ID);
+    stop_channel(client_id, AUDIO_CHANNEL_ID);
+    stop_channel(client_id, SIMPLE_SENSOR_CHANNEL_ID);
+    stop_channel(client_id, COMPOSED_SENSOR_CHANNEL_ID);
 }
 
 static const struct wcom_sensor_link_delegate sensor_link_delegate = {
@@ -135,6 +217,8 @@ void app_main(void)
     // can subscribe, and subscribing starts them.
     ESP_ERROR_CHECK(video_loop_init());
     ESP_ERROR_CHECK(audio_loop_init());
+    ESP_ERROR_CHECK(simple_sensor_loop_init());
+    ESP_ERROR_CHECK(composed_sensor_loop_init());
 
     wendy_core_register_sensor_link_source(&sensor_link_delegate);
     ESP_ERROR_CHECK(wendy_core_init());

@@ -1,13 +1,14 @@
 # SensorLink Demo Source
 
 Wendy Lite native app written in C that acts as a SensorLink source. It
-advertises a camera channel and an audio channel, and streams them to any
-SensorLink client that subscribes. It needs neither a camera nor a microphone.
-The video is four JPEG test frames, embedded in the firmware image and sent as
-MJPEG. The audio is an 800 Hz test tone, computed at boot.
+advertises four channels -- video, audio and two sensors -- and streams them to
+any SensorLink client that subscribes. It needs no camera, microphone or sensor
+hardware. The video is four JPEG test frames, embedded in the firmware image
+and sent as MJPEG. The audio is an 800 Hz test tone, computed at boot. The
+sensors send a synthetic temperature and a placeholder sample.
 
 Use it as a starting point for your own SensorLink source, or to test a
-SensorLink client without camera or microphone hardware.
+SensorLink client without the hardware.
 
 ## Supported boards
 
@@ -41,22 +42,27 @@ of playing it, add `--stdout > tone.s16le`.
 ## Streaming
 
 `app_main` registers a SensorLink source delegate with
-`wendy_core_register_sensor_link_source()`. Its manifest advertises two
+`wendy_core_register_sensor_link_source()`. Its manifest advertises four
 channels:
 
-| Channel | Name     | Format                          |
-|---------|----------|---------------------------------|
-| 0       | `camera` | MJPEG video, 800x600            |
-| 1       | `tone`   | PCM_S16LE audio, 16 kHz, mono   |
+| Channel | Name          | Format                                                             |
+|---------|---------------|--------------------------------------------------------------------|
+| 0       | `camera`      | MJPEG video, 800x600                                               |
+| 1       | `tone`        | PCM_S16LE audio, 16 kHz, mono                                      |
+| 2       | `temperature` | sensor, schema `wendy.temperature.celsius.f32le.v1`, 1 Hz, 4 bytes |
+| 3       | `composed`    | sensor, schema `composition`, every 2 s, 5 bytes                   |
 
-The two channels are separate inputs, so a client can stream both at once.
-The camera is not paced, though: it sends as fast as the link allows. On Wi-Fi
-that leaves the tone short, and it drops audio (see [Test tone](#test-tone)).
-Subscribing to any other channel fails, and a request that names one starts
-nothing.
+Each channel is a separate input, so a client can stream any of them at once.
+wendy_core holds at most four streams (`WCOM_SENSOR_MAX_STREAMS`), counting
+every client: one client can stream all four channels, but a fifth stream has
+its begin refused until a slot frees. The camera is not paced: it sends as fast
+as the link allows. On Wi-Fi that leaves the tone short, and it drops audio
+(see [Test tone](#test-tone)). Subscribing to any other channel fails, and a
+request that names one starts nothing.
 
 Each channel has its own loop, in its own task: `video_loop` for channel 0,
-`audio_loop` for channel 1. On subscribe, the loop opens the stream with
+`audio_loop` for channel 1, `simple_sensor_loop` for channel 2 and
+`composed_sensor_loop` for channel 3. On subscribe, the loop opens the stream with
 `wendy_core_sensor_stream_begin()`. If the stream is refused, it logs a warning
 and waits for the next subscription. Otherwise it pushes buffers through
 `wendy_core_sensor_stream_push()`, one in flight at a time. An unsubscribe or a
@@ -99,6 +105,28 @@ samples. It logs a warning at most once a second while this goes on.
 To change the tone, edit `AUDIO_TONE_HZ` in
 [main/audio_loop.c](main/audio_loop.c). The build fails if the buffer does not
 hold a whole number of periods of the new frequency.
+
+## Sensor channels
+
+Both sensor channels send one sample per frame, as soon as it is taken: the
+first right after subscribe, then one per period on a schedule counted from
+the start of the stream. Each frame's `ts_us` is the time its sample was taken.
+If the link stalls past the next sample, the loop skips the missed samples
+instead of sending them in a burst, and logs a warning.
+
+`simple_sensor_loop` (channel 2) sends a temperature once a second, in the
+standard Wendy schema `wendy.temperature.celsius.f32le.v1`: one little-endian
+float32 in degrees Celsius. The value is synthetic, a slow drift of ±1.5 °C
+around 22 °C, one cycle a minute. It follows the boot clock, so the curve
+carries on where it was across resubscribes.
+
+`composed_sensor_loop` (channel 3) is a placeholder for data that is still to
+be defined. Its schema is `composition`, and for now every sample is the 5
+bytes `hello`, without a terminating NUL, sent every 2 s. The manifest gives it
+`rate_hz` 0: the field is a whole number, so 0.5 Hz cannot be stated, and 0 is
+the value for a source with no integer rate. The real period is
+`COMPOSED_SENSOR_PERIOD_MS` in
+[main/composed_sensor_loop.h](main/composed_sensor_loop.h).
 
 ## Embedded frames
 
