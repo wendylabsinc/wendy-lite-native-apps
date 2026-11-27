@@ -1,27 +1,19 @@
-#include <stdio.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "esp_err.h"
 #include "esp_log.h"
 #include "frames.h"
-#include "rgb_led.h"
 
 #include "wendy_core.h"
 #include "wendy_com.h"
 
+#include "audio_loop.h"
 #include "cam_loop.h"
 
-// Onboard WS2812 RGB LED
-#if CONFIG_IDF_TARGET_ESP32C5
-// ESP32-C5-DevKitC-1
-#define RGB_LED_GPIO 27
-#else
-// ESP32-C6-DevKitC-1
-// ESP32-C6-DevKitM-1
-// ESP32-C61-DevKitC-1
-#define RGB_LED_GPIO 8
-#endif
+#define CAMERA_CHANNEL_ID 0
+#define AUDIO_CHANNEL_ID 1
 
 static const char *TAG = "main";
 
@@ -29,54 +21,88 @@ static enum wcom_sensor_link_result sensor_link_get_manifest(struct wcom_sensor_
                                                                size_t max_sensors,
                                                                size_t *sensor_count)
 {
-    if (max_sensors < 1) {
-        *sensor_count = 0;
-        return WCOM_SENSOR_LINK_OK;
-    }
+    *sensor_count = 0;
 
     // The frames embedded by tools/gen-frames.sh, advertised as a camera.
-    sensors[0] = (struct wcom_sensor_descriptor){
-        .channel_id = 0,
-        .name = "camera",
-        .format_kind = WCOM_SENSOR_FORMAT_VIDEO,
-        .format.video = {
-            .codec = wendy_lite_sensorlink_VideoFormat_Codec_MJPEG,
-            .width = 800,
-            .height = 600,
-            .fps = 0,
-        },
-    };
-    *sensor_count = 1;
+    if (*sensor_count < max_sensors) {
+        sensors[(*sensor_count)++] = (struct wcom_sensor_descriptor){
+            .channel_id = CAMERA_CHANNEL_ID,
+            .input_id = 0,
+            .name = "camera",
+            .format_kind = WCOM_SENSOR_FORMAT_VIDEO,
+            .format.video = {
+                .codec = wendy_lite_sensorlink_VideoFormat_Codec_MJPEG,
+                .width = 800,
+                .height = 600,
+                .fps = 0,
+            },
+        };
+    }
+
+    // The 800 Hz test tone computed by audio_loop. A separate input, so it
+    // can stream alongside the camera.
+    if (*sensor_count < max_sensors) {
+        sensors[(*sensor_count)++] = (struct wcom_sensor_descriptor){
+            .channel_id = AUDIO_CHANNEL_ID,
+            .input_id = 1,
+            .name = "tone",
+            .format_kind = WCOM_SENSOR_FORMAT_AUDIO,
+            .format.audio = {
+                .codec = wendy_lite_sensorlink_AudioFormat_Codec_PCM_S16LE,
+                .sample_rate = AUDIO_SAMPLE_RATE_HZ,
+                .channels = AUDIO_CHANNELS,
+            },
+        };
+    }
+
     return WCOM_SENSOR_LINK_OK;
+}
+
+static bool all_channels_known(const uint32_t *channel_ids, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (channel_ids[i] != CAMERA_CHANNEL_ID && channel_ids[i] != AUDIO_CHANNEL_ID) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static enum wcom_sensor_link_result sensor_link_subscribe(int client_id, const uint32_t *channel_ids, size_t count)
 {
-    if (count == 0) {
-        return WCOM_SENSOR_LINK_OK;
-    }
-    if (count != 1 || channel_ids[0] != 0) {
+    // Check the whole request first, so a refused one starts nothing.
+    if (!all_channels_known(channel_ids, count)) {
         return WCOM_SENSOR_LINK_FAIL;
     }
-    cam_loop_start(client_id, channel_ids[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (channel_ids[i] == CAMERA_CHANNEL_ID) {
+            cam_loop_start(client_id, channel_ids[i]);
+        } else {
+            audio_loop_start(client_id, channel_ids[i]);
+        }
+    }
     return WCOM_SENSOR_LINK_OK;
 }
 
 static enum wcom_sensor_link_result sensor_link_unsubscribe(int client_id, const uint32_t *channel_ids, size_t count)
 {
-    if (count == 0) {
-        return WCOM_SENSOR_LINK_OK;
-    }
-    if (count != 1 || channel_ids[0] != 0) {
+    if (!all_channels_known(channel_ids, count)) {
         return WCOM_SENSOR_LINK_FAIL;
     }
-    cam_loop_stop(client_id, channel_ids[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (channel_ids[i] == CAMERA_CHANNEL_ID) {
+            cam_loop_stop(client_id, channel_ids[i]);
+        } else {
+            audio_loop_stop(client_id, channel_ids[i]);
+        }
+    }
     return WCOM_SENSOR_LINK_OK;
 }
 
 static void sensor_link_disconnected(int client_id)
 {
-    cam_loop_stop(client_id, 0);
+    cam_loop_stop(client_id, CAMERA_CHANNEL_ID);
+    audio_loop_stop(client_id, AUDIO_CHANNEL_ID);
 }
 
 static const struct wcom_sensor_link_delegate sensor_link_delegate = {
@@ -105,22 +131,16 @@ static void log_frames(void)
 
 void app_main(void)
 {
+    // The loops must be up before wendy_core_init(): from then on a client
+    // can subscribe, and subscribing starts them.
+    ESP_ERROR_CHECK(cam_loop_init());
+    ESP_ERROR_CHECK(audio_loop_init());
+
     wendy_core_register_sensor_link_source(&sensor_link_delegate);
     ESP_ERROR_CHECK(wendy_core_init());
-    ESP_ERROR_CHECK(cam_loop_init());
 
     log_frames();
 
-    ESP_ERROR_CHECK(rgb_led_init(RGB_LED_GPIO, 1));
-
-    bool on = false;
-    while (true) {
-        on = !on;
-        if (on) {
-            ESP_ERROR_CHECK(rgb_led_set(0, 24, 24, 0));
-        } else {
-            ESP_ERROR_CHECK(rgb_led_clear());
-        }
-        vTaskDelay(pdMS_TO_TICKS(500));
-    }
+    // Nothing left to do here. The loops run in their own tasks, and
+    // returning from app_main ends only this one.
 }

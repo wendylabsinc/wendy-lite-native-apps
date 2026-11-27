@@ -1,8 +1,6 @@
 dependencies:
   idf:
     version: ">=6.0.3"
-  espressif/led_strip:
-    version: "^3.0.0"
   wendy_core:
     git: "https://github.com/wendylabsinc/wendy-lite.git"
     version: "61145a67640465e68158e4ae252536900f939161"

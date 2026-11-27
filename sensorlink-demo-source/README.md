@@ -1,20 +1,19 @@
 # SensorLink Demo Source
 
-Wendy Lite native app written in C that acts as a SensorLink source: it
-advertises a camera channel and streams it to any SensorLink client that
-subscribes. It needs no camera. The stream is four JPEG test frames, embedded in
-the firmware image and sent as MJPEG. The onboard WS2812 LED blinks to show the
-app is alive.
+Wendy Lite native app written in C that acts as a SensorLink source. It
+advertises a camera channel and an audio channel, and streams them to any
+SensorLink client that subscribes. It needs neither a camera nor a microphone.
+The video is four JPEG test frames, embedded in the firmware image and sent as
+MJPEG. The audio is an 800 Hz test tone, computed at boot.
 
 Use it as a starting point for your own SensorLink source, or to test a
-SensorLink client without camera hardware.
+SensorLink client without camera or microphone hardware.
 
 ## Supported boards
 
-* ESP32-C5-DevKitC-1
-* ESP32-C6-DevKitC-1
-* ESP32-C6-DevKitM-1
-* ESP32-C61-DevKitC-1
+The app uses no board-specific I/O, so it runs on any board Wendy Lite
+supports. The board comes from `sdkconfig.defaults.wendy`, which the Wendy CLI
+generates. As committed, it is `seeed_xiao`, an ESP32-S3.
 
 ## Building
 
@@ -22,7 +21,7 @@ SensorLink client without camera hardware.
 wendy run
 ```
 
-## Viewing the stream
+## Viewing and listening
 
 After enrolling the device, view the camera channel with the Wendy CLI:
 
@@ -30,20 +29,43 @@ After enrolling the device, view the camera channel with the Wendy CLI:
 wendy device camera view --device wendy-lite:<device-hostname>.local
 ```
 
+Listen to the audio channel:
+
+```sh
+wendy device audio listen --device wendy-lite:<device-hostname>.local --id 1
+```
+
+`wendy device audio list` shows the audio channels. To save the raw PCM instead
+of playing it, add `--stdout > tone.s16le`.
+
 ## Streaming
 
 `app_main` registers a SensorLink source delegate with
-`wendy_core_register_sensor_link_source()`. Its manifest advertises one video
-channel: channel 0, named `camera`, MJPEG, 800x600. Subscribing to any other
-channel fails.
+`wendy_core_register_sensor_link_source()`. Its manifest advertises two
+channels:
 
-On subscribe, `cam_loop` opens the stream with `wendy_core_sensor_stream_begin()`.
-If the stream is refused, it logs a warning and waits for the next
-subscription. Otherwise it pushes frames through `wendy_core_sensor_stream_push()`,
-one in flight at a time, cycling through the four embedded images. An
-unsubscribe or a dropped client stops the loop. It then closes the stream with
+| Channel | Name     | Format                          |
+|---------|----------|---------------------------------|
+| 0       | `camera` | MJPEG video, 800x600            |
+| 1       | `tone`   | PCM_S16LE audio, 16 kHz, mono   |
+
+The two channels are separate inputs, so a client can stream both at once.
+The camera is not paced, though: it sends as fast as the link allows. On Wi-Fi
+that leaves the tone short, and it drops audio (see [Test tone](#test-tone)).
+Subscribing to any other channel fails, and a request that names one starts
+nothing.
+
+Each channel has its own loop, in its own task: `cam_loop` for channel 0,
+`audio_loop` for channel 1. On subscribe, the loop opens the stream with
+`wendy_core_sensor_stream_begin()`. If the stream is refused, it logs a warning
+and waits for the next subscription. Otherwise it pushes buffers through
+`wendy_core_sensor_stream_push()`, one in flight at a time. An unsubscribe or a
+dropped client stops the loop. It then closes the stream with
 `wendy_core_sensor_stream_end()` and waits for the close to complete, so a quick
 resubscribe always starts a new stream.
+
+`cam_loop` pushes frames as fast as the link takes them, cycling through the
+four embedded images.
 
 `cam_capture` stands in for a camera driver: it exposes the interface a real one
 would, but serves the embedded frames instead of an image sensor, handing out
@@ -56,6 +78,26 @@ exactly one `cam_capture_release_frame()`. Here that release does nothing -- the
 frames are in flash and there is nothing to give back -- but honouring the
 pairing is what keeps the same caller correct against a real camera, whose
 frames must go back to the driver.
+
+## Test tone
+
+`audio_loop` streams an 800 Hz sine at about -6 dBFS. At 16 kHz, one period is
+exactly 20 samples. So `audio_loop_init()` computes one 20 ms buffer of 320
+samples at boot, which is exactly 16 periods. The buffer ends where it starts,
+so sending it over and over gives a continuous tone, with no click between
+buffers. Every push points at the same buffer, and nothing is copied.
+
+A microphone delivers samples in real time. A computed tone has to pace itself,
+or it would flood the link. The loop pushes one buffer every 20 ms, on a
+schedule counted from the start of the stream, so a late wakeup never adds up
+to drift. Each buffer's `ts_us` is the time of its first sample. If the link
+stalls and the loop falls more than 100 ms behind, the loop drops the late
+audio instead of sending a burst to catch up, as a microphone would lose
+samples. It logs a warning at most once a second while this goes on.
+
+To change the tone, edit `AUDIO_TONE_HZ` in
+[main/audio_loop.c](main/audio_loop.c). The build fails if the buffer does not
+hold a whole number of periods of the new frequency.
 
 ## Embedded frames
 
