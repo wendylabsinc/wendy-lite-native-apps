@@ -75,7 +75,7 @@ static enum wcom_sensor_link_result sensor_link_get_manifest(struct wcom_sensor_
         };
     }
 
-    // The composed sensor, whose data is still to be defined.
+    // The composed sensor: four values packed into one sample.
     if (*sensor_count < max_sensors) {
         sensors[(*sensor_count)++] = (struct wcom_sensor_descriptor){
             .channel_id = COMPOSED_SENSOR_CHANNEL_ID,

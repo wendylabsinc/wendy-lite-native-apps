@@ -5,7 +5,8 @@ advertises four channels -- video, audio and two sensors -- and streams them to
 any SensorLink client that subscribes. It needs no camera, microphone or sensor
 hardware. The video is four JPEG test frames, embedded in the firmware image
 and sent as MJPEG. The audio is an 800 Hz test tone, computed at boot. The
-sensors send a synthetic temperature and a placeholder sample.
+sensors send a synthetic temperature, and a composed sample that packs four
+synthetic values.
 
 Use it as a starting point for your own SensorLink source, or to test a
 SensorLink client without the hardware.
@@ -50,7 +51,7 @@ channels:
 | 0       | `camera`      | MJPEG video, 800x600                                               |
 | 1       | `tone`        | PCM_S16LE audio, 16 kHz, mono                                      |
 | 2       | `temperature` | sensor, schema `wendy.temperature.celsius.f32le.v1`, 1 Hz, 4 bytes |
-| 3       | `composed`    | sensor, schema `composition`, every 2 s, 5 bytes                   |
+| 3       | `composed`    | sensor, [composed schema](#composed-schema), every 2 s, 10 bytes   |
 
 Each channel is a separate input, so a client can stream any of them at once.
 wendy_core holds at most four streams (`WCOM_SENSOR_MAX_STREAMS`), counting
@@ -120,13 +121,87 @@ float32 in degrees Celsius. The value is synthetic, a slow drift of ±1.5 °C
 around 22 °C, one cycle a minute. It follows the boot clock, so the curve
 carries on where it was across resubscribes.
 
-`composed_sensor_loop` (channel 3) is a placeholder for data that is still to
-be defined. Its schema is `composition`, and for now every sample is the 5
-bytes `hello`, without a terminating NUL, sent every 2 s. The manifest gives it
-`rate_hz` 0: the field is a whole number, so 0.5 Hz cannot be stated, and 0 is
-the value for a source with no integer rate. The real period is
-`COMPOSED_SENSOR_PERIOD_MS` in
+`composed_sensor_loop` (channel 3) packs four values into each sample, in a
+[composed schema](#composed-schema):
+
+- `cpu_temp`, 45 ± 3 °C, one cycle every 90 s;
+- `ambient_temp`, 22 ± 1.5 °C, one cycle a minute;
+- `encoder`, a 12-bit count that turns 100 a sample and wraps around;
+- `push_button`, which toggles on every sample.
+
+All four are synthetic. Packed together, they are taken at the same time and
+share one `ts_us`, and they hold one of the four stream slots instead of four.
+A sample is 10 bytes, sent every 2 s. The manifest gives it `rate_hz` 0: the
+field is a whole number, so 0.5 Hz cannot be stated, and 0 is the value for a
+source with no integer rate. The real period is `COMPOSED_SENSOR_PERIOD_MS` in
 [main/composed_sensor_loop.h](main/composed_sensor_loop.h).
+
+## Composed schema
+
+A composed schema packs several values into one sample. It lists the fields
+between brackets, separated by commas, with no spaces. Channel 3 uses:
+
+```text
+[cpu_temp@0:wendy.temperature.celsius.f32le.v1,ambient_temp@32:wendy.temperature.celsius.f32le.v1,encoder@64.12:wendy.raw.i32le.v1,push_button@76.1:wendy.raw.bool.v1]
+```
+
+Each field is `name@address:schema`:
+
+- `name` names the value. It is unique in the schema.
+- `address` says where the value is, in bits: `index` or `index.length`.
+  `index` is the field's first bit, and `length` is how many bits it takes.
+  With no length, the field takes the full width of its schema: 32 bits for a
+  float32.
+- `schema` is the value's type: the schema a channel sending only that value
+  would have. The field is decoded as a sample of that schema.
+
+### Bit order
+
+Bits are counted from the start of the sample, least significant bit first:
+bit n is bit (n mod 8) of byte (n div 8), where bit 0 of a byte is its least
+significant bit. A field's first bit is its least significant bit. So `@4.8`
+takes bits 4 to 7 of byte 0 as the value's bits 0 to 3, then bits 0 to 3 of
+byte 1 as its bits 4 to 7. Put another way: read the sample as one
+little-endian integer, shift it right by `index`, and keep the low `length`
+bits. A field that starts on a byte boundary and takes whole bytes is then in
+plain little-endian byte order.
+
+A field whose schema is big-endian counts the other way. Its bits are counted
+from the most significant bit of each byte, so bit n is bit (7 - n mod 8) of
+byte (n div 8), and its first bit is its most significant. A field that starts
+on a byte boundary and takes whole bytes is then in plain big-endian byte
+order. Channel 3 has no big-endian field.
+
+### Short fields
+
+A field shorter than the width of its schema holds the value's low bits. The
+receiver sign-extends a signed integer and zero-extends an unsigned one, back
+to full width. A bool is true when any of its bits is set. A float cannot be
+cut, so it always takes its full width. `encoder@64.12`, an `i32` cut to 12
+bits, holds -2048 to 2047.
+
+### Placement
+
+Fields must not overlap. They may come in any order and leave gaps. The
+sender sets the bits no field uses to 0, and the receiver ignores them. The
+sample runs to the last bit any field uses, rounded up to a whole byte, and
+`sample_bytes` in the manifest gives its length.
+
+Channel 3's fields end at bit 77, so its sample is 10 bytes:
+
+| Bits  | Bytes                | Field          | Value                 |
+|-------|----------------------|----------------|-----------------------|
+| 0–31  | 0–3                  | `cpu_temp`     | float32, °C           |
+| 32–63 | 4–7                  | `ambient_temp` | float32, °C           |
+| 64–75 | 8, and bits 0–3 of 9 | `encoder`      | signed 12-bit integer |
+| 76    | bit 4 of 9           | `push_button`  | bool                  |
+| 77–79 | bits 5–7 of 9        | unused, 0      |                       |
+
+`encoder` straddles a byte boundary: its bits 0 to 7 are byte 8, and its bits
+8 to 11 are the low four bits of byte 9. The layout is defined once, by the
+macros in [main/composed_sensor_loop.h](main/composed_sensor_loop.h). The
+schema string and the packing are both built from them, so a change there
+changes both.
 
 ## Embedded frames
 
