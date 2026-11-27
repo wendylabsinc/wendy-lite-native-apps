@@ -33,12 +33,12 @@ static bool s_active_valid;
 static int s_active_client_id;
 static uint32_t s_active_channel_id;
 
-static void stream_push_cb(uint32_t channel_id)
+static void stream_push_cb(int client_id, uint32_t channel_id, enum wendy_core_sensor_result result)
 {
     xEventGroupSetBits(s_events, FRAME_DONE_BIT);
 }
 
-static void stream_end_cb(uint32_t channel_id)
+static void stream_end_cb(int client_id, uint32_t channel_id, enum wendy_core_sensor_result result)
 {
     xEventGroupSetBits(s_events, STREAM_ENDED_BIT);
 }
@@ -68,7 +68,15 @@ static void cam_loop_task(void *arg)
 
         ESP_LOGI(TAG, "starting stream for client %d channel %" PRIu32, client_id, channel_id);
         xEventGroupClearBits(s_events, STOP_BIT);
-        wendy_core_sensor_stream_begin(client_id, channel_id);
+        enum wendy_core_sensor_result begun = wendy_core_sensor_stream_begin(client_id, channel_id);
+        if (begun != WENDY_CORE_SENSOR_OK) {
+            ESP_LOGW(TAG, "stream begin refused for client %d channel %" PRIu32 ": %d",
+                     client_id, channel_id, begun);
+            taskENTER_CRITICAL(&s_lock);
+            s_active_valid = false;
+            taskEXIT_CRITICAL(&s_lock);
+            continue;
+        }
 
         const uint8_t *pending_jpeg = NULL;
 

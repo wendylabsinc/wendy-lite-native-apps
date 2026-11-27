@@ -12,8 +12,7 @@
 #include "cam_capture.h"
 #include "mic.h"
 #include "wendy_core.h"
-#include "wendy_com.h"
-#include "wendy_com_sensor.h"
+#include "wendy_core_sensor.h"
 
 static const char *TAG = "cam_loop";
 
@@ -37,37 +36,22 @@ static bool s_stopping;
 static int s_active_client_id;
 static uint32_t s_active_channel_id;
 
-// Only the sender task submits this operation. It waits for completion before
-// reuse, so a rapid unsubscribe/resubscribe cannot lose a stream begin or end.
-static struct {
-    struct wcom_operation op;
-    int client_id;
-    uint32_t channel_id;
-    bool begin;
-    WendyComResult result;
-} s_control;
-
-static void stream_control_exec(struct wcom_operation *op)
+static void stream_end_cb(int client_id, uint32_t channel_id, enum wendy_core_sensor_result result)
 {
-    s_control.result = s_control.begin
-        ? wcom_sensor_stream_begin(s_control.client_id, s_control.channel_id)
-        : wcom_sensor_stream_end(s_control.client_id, s_control.channel_id);
     xEventGroupSetBits(s_events, CONTROL_DONE_BIT);
 }
 
-static WendyComResult stream_control(int client_id, uint32_t channel_id, bool begin)
+// Waits until the com task has closed the stream, so a rapid
+// unsubscribe/resubscribe cannot have its begin refused.
+static void stream_end(int client_id, uint32_t channel_id)
 {
-    s_control.op.func = stream_control_exec;
-    s_control.client_id = client_id;
-    s_control.channel_id = channel_id;
-    s_control.begin = begin;
     xEventGroupClearBits(s_events, CONTROL_DONE_BIT);
-    wcom_exec(&s_control.op);
+    wendy_core_sensor_stream_end(client_id, channel_id, stream_end_cb);
     xEventGroupWaitBits(s_events, CONTROL_DONE_BIT, pdTRUE, pdFALSE, portMAX_DELAY);
-    return s_control.result;
 }
 
-static void frame_done_cb(uint32_t channel_id)
+// Runs exactly once per push, on refusal too.
+static void frame_done_cb(int client_id, uint32_t channel_id, enum wendy_core_sensor_result result)
 {
     xEventGroupSetBits(s_events, FRAME_DONE_BIT);
 }
@@ -103,7 +87,10 @@ static void cam_loop_task(void *arg)
             taskEXIT_CRITICAL(&s_lock);
             continue;
         }
-        if (stream_control(client_id, channel_id, true) != WendyComResult_WENDY_COM_RESULT_OK) {
+        enum wendy_core_sensor_result begun = wendy_core_sensor_stream_begin(client_id, channel_id);
+        if (begun != WENDY_CORE_SENSOR_OK) {
+            ESP_LOGW(TAG, "stream begin refused for client %d channel %" PRIu32 ": %d",
+                     client_id, channel_id, begun);
             if (channel_id == 1) {
                 mic_stop();
             }
@@ -197,7 +184,7 @@ static void cam_loop_task(void *arg)
         if (channel_id == 1) {
             mic_stop();
         }
-        stream_control(client_id, channel_id, false);
+        stream_end(client_id, channel_id);
         ESP_LOGI(TAG, "stopped stream for client %d channel %" PRIu32, client_id, channel_id);
 
         taskENTER_CRITICAL(&s_lock);
