@@ -1,8 +1,13 @@
-# Sensor Link Demo
+# SensorLink Demo Source
 
-Wendy Lite native app written in C. It streams four JPEG test frames embedded in
-the firmware image as MJPEG over sensor-link, no camera required, and blinks the
-onboard WS2812 LED as a liveness indicator.
+Wendy Lite native app written in C that acts as a SensorLink source: it
+advertises a camera channel and streams it to any SensorLink client that
+subscribes. It needs no camera. The stream is four JPEG test frames, embedded in
+the firmware image and sent as MJPEG. The onboard WS2812 LED blinks to show the
+app is alive.
+
+Use it as a starting point for your own SensorLink source, or to test a
+SensorLink client without camera hardware.
 
 ## Supported boards
 
@@ -17,12 +22,28 @@ onboard WS2812 LED as a liveness indicator.
 wendy run
 ```
 
+## Viewing the stream
+
+After enrolling the device, view the camera channel with the Wendy CLI:
+
+```sh
+wendy device camera view --device wendy-lite:<device-hostname>.local
+```
+
 ## Streaming
 
-`app_main` registers a sensor-link delegate advertising one `CAMERA` channel
-(channel 0, MJPEG, 800x600). On subscribe, `cam_loop` starts pushing frames
-through `wendy_core_sensor_stream_push()`, one in flight at a time, cycling through
-the four embedded images; unsubscribe or a dropped client stops it.
+`app_main` registers a SensorLink source delegate with
+`wendy_core_register_sensor_link_source()`. Its manifest advertises one video
+channel: channel 0, named `camera`, MJPEG, 800x600. Subscribing to any other
+channel fails.
+
+On subscribe, `cam_loop` opens the stream with `wendy_core_sensor_stream_begin()`.
+If the stream is refused, it logs a warning and waits for the next
+subscription. Otherwise it pushes frames through `wendy_core_sensor_stream_push()`,
+one in flight at a time, cycling through the four embedded images. An
+unsubscribe or a dropped client stops the loop. It then closes the stream with
+`wendy_core_sensor_stream_end()` and waits for the close to complete, so a quick
+resubscribe always starts a new stream.
 
 `cam_capture` stands in for a camera driver: it exposes the interface a real one
 would, but serves the embedded frames instead of an image sensor, handing out

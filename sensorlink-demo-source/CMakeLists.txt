@@ -15,5 +15,8 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 #    "${CMAKE_CURRENT_LIST_DIR}/../wendy-lite/components"
 #)
 
+# Wendy Lite: the configuration of the device (sdkconfig.defaults.wendy), then the app's own defaults, which win.
+set(SDKCONFIG_DEFAULTS "sdkconfig.defaults.wendy;sdkconfig.defaults")
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(sensor-link-demo)
+project(sensorlink-demo-source)
